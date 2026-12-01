@@ -35,13 +35,17 @@ static void whpx_put_apic_state(APICCommonState *s,
     memset(kapic, 0, sizeof(*kapic));
     if (s->apicbase & MSR_IA32_APICBASE_EXTD) {
         kapic->fields[0x2].data = s->initial_apic_id;
+        kapic->fields[0xd].data =
+            ((s->initial_apic_id & ~0xfu) << 12) |
+            (1u << (s->initial_apic_id & 0xfu));
+        kapic->fields[0xe].data = 0;
     } else {
         kapic->fields[0x2].data = s->id << 24;
+        kapic->fields[0xd].data = s->log_dest << 24;
+        kapic->fields[0xe].data = s->dest_mode << 28 | 0x0fffffff;
     }
     kapic->fields[0x3].data = s->version | ((APIC_LVT_NB - 1) << 16);
     kapic->fields[0x8].data = s->tpr;
-    kapic->fields[0xd].data = s->log_dest << 24;
-    kapic->fields[0xe].data = s->dest_mode << 28 | 0x0fffffff;
     kapic->fields[0xf].data = s->spurious_vec;
     for (i = 0; i < 8; i++) {
         kapic->fields[0x10 + i].data = s->isr[i];
@@ -212,10 +216,18 @@ static void whpx_apic_put(CPUState *cs, run_on_cpu_data data)
         &kapic,
         sizeof(kapic));
     if (FAILED(hr)) {
+        struct whpx_lapic_state cur = {};
+        whp_dispatch.WHvGetVirtualProcessorInterruptControllerState2(
+            whpx_global.partition, cs->cpu_index, &cur, sizeof(cur), NULL);
         fprintf(stderr,
-            "WHvSetVirtualProcessorInterruptControllerState failed: %08lx\n",
-             hr);
-
+            "WHvSetVirtualProcessorInterruptControllerState2 failed: %08lx cpu=%d apicbase=0x%llx\n",
+            hr, cs->cpu_index, (unsigned long long)s->apicbase);
+        for (int idx = 0; idx < 256; idx++) {
+            if (kapic.fields[idx].data || cur.fields[idx].data) {
+                fprintf(stderr, "  lapic[0x%02x]: put=0x%08x cur=0x%08x\n",
+                        idx, kapic.fields[idx].data, cur.fields[idx].data);
+            }
+        }
         abort();
     }
 }
@@ -224,8 +236,17 @@ void whpx_apic_get(APICCommonState *s)
 {
     CPUState *cpu = CPU(s->cpu);
     struct whpx_lapic_state kapic;
+    WHV_REGISTER_NAME base_reg = WHvX64RegisterApicBase;
+    WHV_REGISTER_VALUE base_val = {};
+    HRESULT hr;
 
-    HRESULT hr = whp_dispatch.WHvGetVirtualProcessorInterruptControllerState2(
+    hr = whp_dispatch.WHvGetVirtualProcessorRegisters(
+        whpx_global.partition, cpu->cpu_index, &base_reg, 1, &base_val);
+    if (SUCCEEDED(hr)) {
+        s->apicbase = base_val.Reg64;
+    }
+
+    hr = whp_dispatch.WHvGetVirtualProcessorInterruptControllerState2(
         whpx_global.partition,
         cpu->cpu_index,
         &kapic,
@@ -233,13 +254,24 @@ void whpx_apic_get(APICCommonState *s)
         NULL);
     if (FAILED(hr)) {
         fprintf(stderr,
-            "WHvSetVirtualProcessorInterruptControllerState failed: %08lx\n",
+            "WHvGetVirtualProcessorInterruptControllerState2 failed: %08lx\n",
             hr);
 
         abort();
     }
 
     whpx_get_apic_state(s, &kapic);
+}
+
+static void do_whpx_apic_get(CPUState *cs, run_on_cpu_data data)
+{
+    APICCommonState *s = data.host_ptr;
+    whpx_apic_get(s);
+}
+
+static void whpx_apic_pre_save(APICCommonState *s)
+{
+    run_on_cpu(CPU(s->cpu), do_whpx_apic_get, RUN_ON_CPU_HOST_PTR(s));
 }
 
 static void whpx_apic_post_load(APICCommonState *s)
@@ -379,6 +411,7 @@ static void whpx_apic_class_init(ObjectClass *klass, const void *data)
     k->set_base = apic_set_base;
     k->set_tpr = whpx_apic_set_tpr;
     k->get_tpr = whpx_apic_get_tpr;
+    k->pre_save = whpx_apic_pre_save;
     k->post_load = whpx_apic_post_load;
     k->vapic_base_update = whpx_apic_vapic_base_update;
     k->external_nmi = whpx_apic_external_nmi;
