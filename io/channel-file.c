@@ -165,6 +165,7 @@ qio_channel_file_new_path_direct(const char *path,
 
     ioc = QIO_CHANNEL_FILE(object_new(TYPE_QIO_CHANNEL_FILE));
     ioc->fd = fd;
+    ioc->direct_io = true;
     if (lseek(ioc->fd, 0, SEEK_CUR) != (int64_t)-1) {
         qio_channel_set_feature(QIO_CHANNEL(ioc), QIO_CHANNEL_FEATURE_SEEKABLE);
     }
@@ -364,13 +365,25 @@ static ssize_t qio_channel_file_prw_win32(QIOChannel *ioc,
             }
             if (!ok) {
                 DWORD err = GetLastError();
+                const char *msg = is_write ? "Unable to pwritev to file"
+                                           : "Unable to preadv from file";
+
                 if (!is_write && err == ERROR_HANDLE_EOF) {
                     ret = total;
                     goto out;
                 }
-                error_setg_win32(errp, err,
-                                 is_write ? "Unable to pwritev to file"
-                                          : "Unable to preadv from file");
+                /*
+                 * A volume can accept the handle and reject an unbuffered
+                 * write. Keep this distinct from disk or media failures
+                 * so the caller can retry with buffering.
+                 */
+                if (is_write && fioc->direct_io &&
+                    (err == ERROR_INVALID_PARAMETER ||
+                     err == ERROR_INVALID_FUNCTION ||
+                     err == ERROR_NOT_SUPPORTED)) {
+                    msg = "Unable to pwritev to file with direct I/O";
+                }
+                error_setg_win32(errp, err, "%s", msg);
                 goto out;
             }
             if (xfer == 0) {
