@@ -101,7 +101,7 @@ static ssize_t
 qio_channel_block_preadv(QIOChannel *ioc,
                          const struct iovec *iov,
                          size_t niov,
-                         off_t offset,
+                         int64_t offset,
                          Error **errp)
 {
     QIOChannelBlock *bioc = QIO_CHANNEL_BLOCK(ioc);
@@ -122,7 +122,7 @@ static ssize_t
 qio_channel_block_pwritev(QIOChannel *ioc,
                           const struct iovec *iov,
                           size_t niov,
-                          off_t offset,
+                          int64_t offset,
                           Error **errp)
 {
     QIOChannelBlock *bioc = QIO_CHANNEL_BLOCK(ioc);
@@ -152,9 +152,9 @@ qio_channel_block_set_blocking(QIOChannel *ioc,
 }
 
 
-static off_t
+static int64_t
 qio_channel_block_seek(QIOChannel *ioc,
-                       off_t offset,
+                       int64_t offset,
                        int whence,
                        Error **errp)
 {
@@ -169,7 +169,7 @@ qio_channel_block_seek(QIOChannel *ioc,
         break;
     case SEEK_END:
         error_setg(errp, "Size of VMstate region is unknown");
-        return (off_t)-1;
+        return (int64_t)-1;
     default:
         g_assert_not_reached();
     }
