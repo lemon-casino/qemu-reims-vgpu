@@ -111,4 +111,10 @@ qio_channel_file_new_path(const char *path,
                           mode_t mode,
                           Error **errp);
 
+QIOChannelFile *
+qio_channel_file_new_path_direct(const char *path,
+                                 int flags,
+                                 mode_t mode,
+                                 Error **errp);
+
 #endif /* QIO_CHANNEL_FILE_H */

@@ -108,6 +108,74 @@ qio_channel_file_new_path(const char *path,
     return ioc;
 }
 
+QIOChannelFile *
+qio_channel_file_new_path_direct(const char *path,
+                                 int flags,
+                                 mode_t mode,
+                                 Error **errp)
+{
+#ifdef O_DIRECT
+    return qio_channel_file_new_path(path, flags | O_DIRECT, mode, errp);
+#elif defined(WIN32)
+    QIOChannelFile *ioc;
+    g_autofree gunichar2 *wpath = NULL;
+    DWORD access = 0;
+    DWORD disp = (flags & O_CREAT) ? OPEN_ALWAYS : OPEN_EXISTING;
+    DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    int accmode = flags & O_ACCMODE;
+    int crt_flags = _O_BINARY;
+    HANDLE h;
+    int fd;
+
+    if (accmode == O_RDONLY) {
+        access = GENERIC_READ;
+        crt_flags |= _O_RDONLY;
+    } else if (accmode == O_WRONLY) {
+        access = GENERIC_WRITE;
+    } else {
+        access = GENERIC_READ | GENERIC_WRITE;
+    }
+
+    wpath = g_utf8_to_utf16(path, -1, NULL, NULL, NULL);
+    if (!wpath) {
+        error_setg(errp, "Invalid UTF-8 path for direct I/O: %s", path);
+        return NULL;
+    }
+
+    h = CreateFileW((LPCWSTR)wpath, access, share, NULL, disp,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        error_setg_win32(errp, GetLastError(),
+                         "Unable to open '%s' with direct I/O", path);
+        return NULL;
+    }
+
+    if ((flags & O_CREAT) && GetFileType(h) == FILE_TYPE_DISK) {
+        DWORD br = 0;
+        DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &br, NULL);
+    }
+
+    fd = _open_osfhandle((intptr_t)h, crt_flags);
+    if (fd < 0) {
+        CloseHandle(h);
+        error_setg_errno(errp, errno,
+                         "Unable to wrap direct I/O handle for '%s'", path);
+        return NULL;
+    }
+
+    ioc = QIO_CHANNEL_FILE(object_new(TYPE_QIO_CHANNEL_FILE));
+    ioc->fd = fd;
+    if (lseek(ioc->fd, 0, SEEK_CUR) != (int64_t)-1) {
+        qio_channel_set_feature(QIO_CHANNEL(ioc), QIO_CHANNEL_FEATURE_SEEKABLE);
+    }
+    trace_qio_channel_file_new_path(ioc, path, flags, mode, ioc->fd);
+    return ioc;
+#else
+    error_setg(errp, "Direct I/O is not supported on this platform");
+    return NULL;
+#endif
+}
+
 
 static void qio_channel_file_init(Object *obj)
 {
