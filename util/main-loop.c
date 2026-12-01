@@ -36,6 +36,10 @@
 #include "qemu/queue.h"
 #include "qom/object.h"
 
+#ifdef _WIN32
+#include "qemu/win32-fdset.h"
+#endif
+
 #ifndef _WIN32
 #include <sys/wait.h>
 #endif
@@ -445,49 +449,49 @@ void qemu_del_wait_object(HANDLE handle, WaitObjectFunc *func, void *opaque)
     }
 }
 
-static int pollfds_fill(GArray *pollfds, fd_set *rfds, fd_set *wfds,
-                        fd_set *xfds)
+static bool pollfds_fill(GArray *pollfds, QemuWin32FdSet *rfds,
+                         QemuWin32FdSet *wfds, QemuWin32FdSet *xfds)
 {
-    int nfds = -1;
+    bool have_sockets = false;
     int i;
 
     for (i = 0; i < pollfds->len; i++) {
         GPollFD *pfd = &g_array_index(pollfds, GPollFD, i);
-        int fd = pfd->fd;
+        SOCKET fd = pfd->fd;
         int events = pfd->events;
         if (events & G_IO_IN) {
-            FD_SET(fd, rfds);
-            nfds = MAX(nfds, fd);
+            qemu_win32_fdset_add(rfds, fd);
+            have_sockets = true;
         }
         if (events & G_IO_OUT) {
-            FD_SET(fd, wfds);
-            nfds = MAX(nfds, fd);
+            qemu_win32_fdset_add(wfds, fd);
+            have_sockets = true;
         }
         if (events & G_IO_PRI) {
-            FD_SET(fd, xfds);
-            nfds = MAX(nfds, fd);
+            qemu_win32_fdset_add(xfds, fd);
+            have_sockets = true;
         }
     }
-    return nfds;
+    return have_sockets;
 }
 
-static void pollfds_poll(GArray *pollfds, int nfds, fd_set *rfds,
-                         fd_set *wfds, fd_set *xfds)
+static void pollfds_poll(GArray *pollfds, QemuWin32FdSet *rfds,
+                         QemuWin32FdSet *wfds, QemuWin32FdSet *xfds)
 {
     int i;
 
     for (i = 0; i < pollfds->len; i++) {
         GPollFD *pfd = &g_array_index(pollfds, GPollFD, i);
-        int fd = pfd->fd;
+        SOCKET fd = pfd->fd;
         int revents = 0;
 
-        if (FD_ISSET(fd, rfds)) {
+        if (qemu_win32_fdset_contains(rfds, fd)) {
             revents |= G_IO_IN;
         }
-        if (FD_ISSET(fd, wfds)) {
+        if (qemu_win32_fdset_contains(wfds, fd)) {
             revents |= G_IO_OUT;
         }
-        if (FD_ISSET(fd, xfds)) {
+        if (qemu_win32_fdset_contains(xfds, fd)) {
             revents |= G_IO_PRI;
         }
         pfd->revents = revents & pfd->events;
@@ -505,8 +509,9 @@ static int os_host_main_loop_wait(int64_t timeout)
     gint poll_timeout;
     int64_t poll_timeout_ns;
     static struct timeval tv0;
-    fd_set rfds, wfds, xfds;
-    int nfds;
+    g_autofree QemuWin32FdSet *rfds = qemu_win32_fdset_new(gpollfds->len);
+    g_autofree QemuWin32FdSet *wfds = qemu_win32_fdset_new(gpollfds->len);
+    g_autofree QemuWin32FdSet *xfds = qemu_win32_fdset_new(gpollfds->len);
 
     g_main_context_acquire(context);
 
@@ -520,17 +525,15 @@ static int os_host_main_loop_wait(int64_t timeout)
         return ret;
     }
 
-    FD_ZERO(&rfds);
-    FD_ZERO(&wfds);
-    FD_ZERO(&xfds);
-    nfds = pollfds_fill(gpollfds, &rfds, &wfds, &xfds);
-    if (nfds >= 0) {
-        select_ret = select(nfds + 1, &rfds, &wfds, &xfds, &tv0);
+    if (pollfds_fill(gpollfds, rfds, wfds, xfds)) {
+        select_ret = select(0, qemu_win32_fdset_native(rfds),
+                            qemu_win32_fdset_native(wfds),
+                            qemu_win32_fdset_native(xfds), &tv0);
         if (select_ret != 0) {
             timeout = 0;
         }
         if (select_ret > 0) {
-            pollfds_poll(gpollfds, nfds, &rfds, &wfds, &xfds);
+            pollfds_poll(gpollfds, rfds, wfds, xfds);
         }
     }
 

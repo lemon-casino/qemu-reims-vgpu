@@ -54,6 +54,10 @@ tests = {
   'test-envlist': [],
 }
 
+if host_os == 'windows'
+  tests += {'test-win32-fdset': []}
+endif
+
 if have_system or have_tools
   tests += {
     'test-qmp-event': [testqapi],
